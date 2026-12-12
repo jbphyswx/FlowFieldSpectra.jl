@@ -14,11 +14,11 @@ SpectralBackends = "289ded02-b044-41b2-8b2d-71f2a47755d1"
 Test = "8dfed614-e22c-5e08-85e1-65c5234f0b40"
 
 [sources]
-ComputationalBackends = {url = "https://github.com/jbphyswx/ComputationalBackends.jl"}
+ComputationalBackends = {rev = "main", url = "https://github.com/jbphyswx/ComputationalBackends.jl"}
 FlowFieldSpectra = {path = ".."}
-FlowGeometries = {url = "https://github.com/jbphyswx/FlowGeometries.jl"}
-FlowTransformBindings = {url = "https://github.com/jbphyswx/FlowTransformBindings.jl.git"}
-SpectralBackends = {url = "https://github.com/jbphyswx/SpectralBackends.jl"}
+FlowGeometries = {rev = "main", url = "https://github.com/jbphyswx/FlowGeometries.jl"}
+FlowTransformBindings = {rev = "main", url = "https://github.com/jbphyswx/FlowTransformBindings.jl.git"}
+SpectralBackends = {rev = "main", url = "https://github.com/jbphyswx/SpectralBackends.jl"}
 
 [compat]
 CUDA = "5, 6"

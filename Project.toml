@@ -3,10 +3,8 @@ uuid = "e5f08a8b-40ae-41d5-97fc-c483fb8f16ad"
 version = "0.1.0"
 authors = ["Jordan Benjamin <jordantbenjamin@gmail.com>"]
 
-
 [workspace]
 projects = ["test", "docs", "examples", "gpu", "benchmark"]
-
 
 [deps]
 ComputationalBackends = "5c6e2104-4040-447f-8fc0-66ec2223b019"
@@ -28,27 +26,26 @@ MPI = "da04e1cc-30fd-572f-bb4f-1f8673147195"
 NUFSHT = "e99b67a3-9706-455a-90e2-85b195a33206"
 OhMyThreads = "67456a42-1dca-4109-a031-0a68de7e3ad5"
 
+[sources]
+ComputationalBackends = {rev = "main", url = "https://github.com/jbphyswx/ComputationalBackends.jl"}
+FlowGeometries = {rev = "main", url = "https://github.com/jbphyswx/FlowGeometries.jl"}
+FlowTransformBindings = {rev = "main", url = "https://github.com/jbphyswx/FlowTransformBindings.jl.git"}
+NUFSHT = {url = "https://github.com/jbphyswx/NUFSHT.jl"}
+SpectralBackends = {rev = "main", url = "https://github.com/jbphyswx/SpectralBackends.jl"}
+
 [extensions]
 FlowFieldSpectraAbstractFFTsExt = "AbstractFFTs"
-FlowFieldSpectraKernelAbstractionsAbstractFFTsExt = ["KernelAbstractions", "AbstractFFTs"]
 FlowFieldSpectraCairoMakieExt = "CairoMakie"
 FlowFieldSpectraDistributedExt = "Distributed"
 FlowFieldSpectraFFTWExt = "FFTW"
 FlowFieldSpectraFastSphericalHarmonicsExt = ["FastSphericalHarmonics", "FFTW"]
 FlowFieldSpectraGPUArraysCoreExt = ["GPUArraysCore", "KernelAbstractions"]
+FlowFieldSpectraKernelAbstractionsAbstractFFTsExt = ["KernelAbstractions", "AbstractFFTs"]
 FlowFieldSpectraKernelAbstractionsExt = "KernelAbstractions"
 FlowFieldSpectraMPIExt = "MPI"
 FlowFieldSpectraNUFSHTExt = "NUFSHT"
 FlowFieldSpectraNUFSHTKernelAbstractionsExt = ["NUFSHT", "KernelAbstractions"]
 FlowFieldSpectraOhMyThreadsExt = "OhMyThreads"
-
-[extras]
-NUFSHT = "e99b67a3-9706-455a-90e2-85b195a33206"
-Test = "8dfed614-e22c-5e08-85e1-65c5234f0b40"
-
-[targets]
-test = ["NUFSHT", "Test"]
-
 
 [compat]
 AbstractFFTs = "1"
@@ -70,11 +67,9 @@ SpectralBackends = "0.1"
 Test = "1"
 julia = "1.11"
 
+[extras]
+NUFSHT = "e99b67a3-9706-455a-90e2-85b195a33206"
+Test = "8dfed614-e22c-5e08-85e1-65c5234f0b40"
 
-
-[sources]
-ComputationalBackends = { url = "https://github.com/jbphyswx/ComputationalBackends.jl" }
-FlowGeometries = { url = "https://github.com/jbphyswx/FlowGeometries.jl" }
-FlowTransformBindings = { url = "https://github.com/jbphyswx/FlowTransformBindings.jl.git" }
-NUFSHT = { url = "https://github.com/jbphyswx/NUFSHT.jl" }
-SpectralBackends = { url = "https://github.com/jbphyswx/SpectralBackends.jl" }
+[targets]
+test = ["NUFSHT", "Test"]

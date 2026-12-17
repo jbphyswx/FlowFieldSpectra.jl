@@ -133,7 +133,7 @@ The device form of the NUFSHT plan, with the nodes and every transform buffer on
 how many `batch` slices one NUFSHT execution carries, as on the host; the default runs the whole batch in
 one.
 """
-function FFS.plan_spectrum(::SB.AbstractNUFSHTSpectralBackend, exec::ComputationalBackends.GPUBackend{<:KA.Backend},
+function FFS._plan_spectrum(::SB.AbstractNUFSHTSpectralBackend, exec::ComputationalBackends.GPUBackend{<:KA.Backend},
         g::FlowGeometries.Grids.AbstractGrid{<:FFS.Grids.SphericalHarmonicGeometry},
         ::Type{T}, ms::Tuple; batch::Tuple = (), tol::Real = 1.0e-8,
         analysis::FFS.AbstractAnalysis = FFS.Quadrature(), maxiter::Int = 500, rtol::Real = 1.0e-6,

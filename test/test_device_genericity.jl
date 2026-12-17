@@ -20,23 +20,8 @@ using FlowGeometries: FlowGeometries as FG
 using SpectralBackends: SpectralBackends as SB
 using ComputationalBackends: ComputationalBackends as CB
 
-# A KernelAbstractions backend whose arrays are `JLArray`s. `synchronize` is declared by KA with no
-# default, so every backend must supply one and JLArrays supplies none; this file's backend does. Each
-# method below takes `NoScalarBackend`, which this file owns; the kernel-call method is KA's documented
-# extension point for a backend, and it hands the launch to JLArrays.
-struct NoScalarBackend <: KA.GPU end
-KA.allocate(::NoScalarBackend, ::Type{T}, dims::Tuple) where {T} = JLArrays.JLArray{T}(undef, dims)
-KA.synchronize(::NoScalarBackend) = nothing
-# `@kernel` picks its kernel variant by `isgpu(backend)`, and the launch below runs the kernel on the
-# host, so the host variant is the one to build (JLArrays answers `false` for its own backend likewise).
-KA.isgpu(::NoScalarBackend) = false
-function (obj::KA.Kernel{NoScalarBackend, W, N, F})(args...;
-        ndrange = nothing, workgroupsize = nothing) where {W, N, F}
-    jl = KA.Kernel{JLArrays.JLBackend, W, N, F}(JLArrays.JLBackend(), obj.f)
-    return jl(args...; ndrange = ndrange, workgroupsize = workgroupsize)
-end
-
-const DG_JL = CB.GPUBackend(NoScalarBackend())
+# JLArrays' KernelAbstractions backend: its arrays are `JLArray`s, and its kernels are compiled as a device's are.
+const DG_JL = CB.GPUBackend(JLArrays.JLBackend())
 const DG_SER = CB.SerialBackend()
 const DG_DS = SB.DirectSumSpectralBackend()
 dg_rel(a, b) = maximum(abs, a .- b) / max(maximum(abs, b), eps())
@@ -304,18 +289,25 @@ Test.@testset "Preprocessing, averaging and operators on JLArrays equal the host
     Random.seed!(58)
     L = 2π
     N = 8
-    # Detrended and tapered on the device, then the direct sum over a stretched grid, whose quadrature
-    # weights the field.
+    # Detrended and tapered on the device under each slice's valid points, then the direct sum over a stretched grid,
+    # whose quadrature weights the field: the one-shot by value, and a plan by a device mask.
     ax = dg_str(L, N)
     gs = FG.Grids.StructuredGrid(dg_cart(), ax, ax; topology = (FG.Grids.Periodic(), FG.Grids.Periodic()),
         period = (L, L))
     f = randn(N, N, 2)
+    fn = copy(f)
+    fn[3, 4, 1] = NaN
+    fn[6, 2, 2] = NaN
     for spec in (FFS.Preprocess(; detrend = FFS.Demean(), window = FFS.Hann()),
                  FFS.Preprocess(; detrend = FFS.LinearDetrend(), window = FFS.Tukey(0.4)))
-        cs, _ = FFS.calculate_spectrum(gs, f, (N, N); transform = DG_DS, execution = DG_SER, preprocess = spec)
-        cd, _ = FFS.calculate_spectrum(gs, dg_dev(f), (N, N); transform = DG_DS, execution = DG_JL,
+        cs, _ = FFS.calculate_spectrum(gs, fn, (N, N); transform = DG_DS, execution = DG_SER, preprocess = spec)
+        cd, _ = FFS.calculate_spectrum(gs, dg_dev(fn), (N, N); transform = DG_DS, execution = DG_JL,
             preprocess = spec)
         Test.@test cd isa JLArrays.JLArray && dg_rel(Array(cd), cs) < 1e-12
+        p = FFS.plan_spectrum(DG_DS, DG_JL, gs, Float64, (N, N); batch = (2,), preprocess = spec)
+        c = FFS.allocate_coefficients(p)
+        FFS.calculate_spectrum!(c, p, dg_dev(f), dg_dev(collect(isfinite.(fn))))
+        Test.@test dg_rel(c, cs) < 1e-12
     end
 
     # The masked cells zeroed, the `NaN` they hold included.

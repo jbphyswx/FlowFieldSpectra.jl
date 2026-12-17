@@ -277,7 +277,7 @@ FFS.Plans.coefficient_size(p::DirectSumGPUCartesianPlan) = (p.pms..., p.batch...
 FFS.Plans.coefficient_type(::DirectSumGPUCartesianPlan{FT}) where {FT} = Complex{FT}
 FFS.Plans.wavenumbers(p::DirectSumGPUCartesianPlan) = p.ks_phys
 
-function FFS.plan_spectrum(::SpectralBackends.AbstractDirectSumSpectralBackend,
+function FFS._plan_spectrum(::SpectralBackends.AbstractDirectSumSpectralBackend,
         exec::ComputationalBackends.GPUBackend{<:KA.Backend},
         g::FlowGeometries.Grids.AbstractGrid{<:FlowGeometries.Geometry.AbstractCartesianGeometry},
         ::Type{T}, ms::NTuple{D, Int}; batch::Tuple = (), iflag::Int = 1, box = nothing,
@@ -675,7 +675,7 @@ FFS.Plans.coefficient_size(p::DirectSumGPUSphericalPlan) = (p.lmax + 1, 2 * p.lm
 FFS.Plans.coefficient_type(::DirectSumGPUSphericalPlan{FT, CT}) where {FT, CT} = CT
 FFS.Plans.wavenumbers(p::DirectSumGPUSphericalPlan) = p.ks
 
-function FFS.plan_spectrum(::SpectralBackends.AbstractDirectSumSpectralBackend,
+function FFS._plan_spectrum(::SpectralBackends.AbstractDirectSumSpectralBackend,
         exec::ComputationalBackends.GPUBackend{<:KA.Backend},
         g::FlowGeometries.Grids.AbstractGrid{<:FFS.Grids.SphericalHarmonicGeometry},
         ::Type{T}, ms::Tuple; batch::Tuple = (), sampling = nothing, weights = nothing,

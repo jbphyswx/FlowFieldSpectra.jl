@@ -163,7 +163,7 @@ field)` and release it with `close!`. `analysis` is the quadrature or the least-
 quadrature as `Grids._sph_point_weights` reads them, `inactive` how a masked grid's inactive cells enter,
 and `batch_chunk` how many `batch` slices one NUFSHT execution carries, the whole batch by default.
 """
-function FFS.plan_spectrum(::SB.AbstractNUFSHTSpectralBackend,
+function FFS._plan_spectrum(::SB.AbstractNUFSHTSpectralBackend,
         exec::Union{ComputationalBackends.AbstractSerialBackend, ComputationalBackends.AbstractThreadedBackend},
         g::FlowGeometries.Grids.AbstractGrid{<:FFS.Grids.SphericalHarmonicGeometry},
         ::Type{T}, ms::Tuple; batch::Tuple = (), tol::Real = 1.0e-8,

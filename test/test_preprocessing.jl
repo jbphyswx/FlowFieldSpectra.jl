@@ -7,6 +7,7 @@ using FlowFieldSpectra: FlowFieldSpectra as FFS
 using FlowGeometries: FlowGeometries as FG
 using SpectralBackends: SpectralBackends as SB
 using ComputationalBackends: ComputationalBackends as CB
+using FlowTransformBindings: FlowTransformBindings as FTB
 using FFTW: FFTW
 using NonuniformFFTs: NonuniformFFTs
 using KernelAbstractions: KernelAbstractions as KA
@@ -256,11 +257,11 @@ Test.@testset "A plan holds the preprocessing and weighs out each slice's invali
         FFS.close!(p)
     end
 
-    # Each slice of a batch under its own valid points equals its own run, and a repeated call allocates what the
-    # plain plan's does.
+    # Each slice of a batch under its own valid points equals its own run, the batch planned in the positional form and
+    # the slice in the keyword one, and a repeated call allocates what the plain plan's does.
     spec = FFS.Preprocess(; detrend = FFS.LinearDetrend(), window = FFS.Tukey(0.5))
     U = hcat(fn, f, ifelse.((1:M) .% 7 .== 0, NaN, f .^ 2))
-    pb = FFS.plan_spectrum(gc, Float64, ms; transform = PP_DS, execution = PP_SER, batch = (3,), preprocess = spec)
+    pb = FFS.plan_spectrum(PP_DS, PP_SER, gc, Float64, ms; batch = (3,), preprocess = spec)
     p1 = FFS.plan_spectrum(gc, Float64, ms; transform = PP_DS, execution = PP_SER, preprocess = spec)
     cb = pp_run(pb, U)
     for s in 1:3
@@ -287,7 +288,19 @@ Test.@testset "A plan holds the preprocessing and weighs out each slice's invali
     Test.@test maximum(abs, pp_run(pu, fu) .- ref) < 1e-13 * maximum(abs, ref)
     FFS.close!(pu)
 
-    # Preprocessing on a plan runs on the host.
-    Test.@test_throws ArgumentError FFS.plan_spectrum(gc, Float64, ms; transform = PP_DS,
-        execution = CB.GPUBackend(KA.CPU()), preprocess = spec)
+    # On a device backend the slices are preprocessed in its memory: the plan by value and by mask, a NUFFT plan, the
+    # one-shot and the padded uniform grid give the host's coefficients.
+    dev = CB.GPUBackend(KA.CPU())
+    rel(a, b) = maximum(abs, a .- b) / maximum(abs, b)
+    pd = FFS.plan_spectrum(PP_DS, dev, gc, Float64, ms; batch = (3,), preprocess = spec)
+    Test.@test rel(pp_run(pd, U), cb) < 1e-13
+    Test.@test rel(pp_run(pd, U, isfinite.(U)), cb) < 1e-13
+    FFS.close!(pd)
+    pn = FFS.plan_spectrum(FTB.NonuniformFFTsBackend(), dev, gc, Float64, ms; batch = (3,), eps = 1e-12, preprocess = spec)
+    Test.@test rel(pp_run(pn, U), cb) < 1e-10
+    FFS.close!(pn)
+    Test.@test rel(FFS.calculate_spectrum(gc, U, ms; transform = PP_DS, execution = dev, preprocess = spec)[1], cb) < 1e-13
+    pdu = FFS.plan_spectrum(SB.FFTSpectralBackend(), dev, g, Float64, (N, N); preprocess = sp)
+    Test.@test rel(pp_run(pdu, fu), ref) < 1e-13
+    FFS.close!(pdu)
 end

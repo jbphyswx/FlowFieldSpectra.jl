@@ -105,7 +105,8 @@ function preprocess_field(g::FlowGeometries.Grids.AbstractGrid, field::AbstractA
             Preprocessing.apply_window!(out, _window(g, FT, spec.window, w), nsp)
     end
     spec.pad == 1 && return (g, out, 1)
-    return _padded(g, out, spec.pad)
+    gp = _padded_grid(g, spec.pad)
+    return (gp, _padded_field(g, gp, out, spec.pad), spec.pad)
 end
 
 _detrend!(out, g, ::NoDetrend, nsp::Int, w, ::Type{FT}) where {FT} = out
@@ -145,23 +146,22 @@ _window(g::FlowGeometries.Grids.AbstractGrid, ::Type{FT}, win, w) where {FT} = t
     "$(nameof(typeof(FlowGeometries.Grids.grid_geometry(g)))) covers a closed surface. Apodize a mask " *
     "boundary on the field before passing it."))
 
-# An all-uniform grid gets the zeros as samples at its own spacing. The returned `pad` scales the caller's
-# `ms`.
-function _padded(g::FlowGeometries.Grids.AbstractStructuredGrid{<:FlowGeometries.Geometry.AbstractCartesianGeometry},
-        field::AbstractArray, pad::Float64)
-    isempty(last(_axis_split(g))) || return _padded_points(g, field, pad)
+# The grid of a domain `pad` times as long per direction. An all-uniform grid keeps its own spacing and gains
+# samples. Every other Cartesian grid is transformed as a sum over its points, to which a zero adds nothing:
+# its points become a node grid wrapping at `pad` times each domain length.
+function _padded_grid(g::FlowGeometries.Grids.AbstractStructuredGrid{<:FlowGeometries.Geometry.AbstractCartesianGeometry},
+        pad::Float64)
+    isempty(last(_axis_split(g))) || return _padded_points(g, pad)
     FT = eltype(g)
     ns = size(g)
     np = map(n -> max(n, round(Int, pad * n)), ns)
     per = ntuple(d -> FT(FlowGeometries.Grids.period(g, d)) * FT(np[d]) / FT(ns[d]), Val(ndims(g)))
     axs = map((ax, n, P) -> _padded_axis(FT, ax, n, P), FlowGeometries.Grids.coordinates(g), np, per)
-    gp = FlowGeometries.Grids.StructuredGrid(FlowGeometries.Grids.grid_geometry(g), axs...;
+    return FlowGeometries.Grids.StructuredGrid(FlowGeometries.Grids.grid_geometry(g), axs...;
         topology = FlowGeometries.Grids.topology(g), period = map(_given_period, axs, per))
-    batch = Grids.field_batch_shape(g, field)
-    out = fill!(similar(field, eltype(field), np..., batch...), zero(eltype(field)))
-    copyto!(view(out, map(n -> 1:n, ns)..., map(_ -> Colon(), batch)...), reshape(field, ns..., batch...))
-    return (gp, out, pad)
 end
+_padded_grid(g::FlowGeometries.Grids.AbstractGrid{<:FlowGeometries.Geometry.AbstractCartesianGeometry},
+    pad::Float64) = _padded_points(g, pad)
 
 # Axis `ax` lengthened to `n` samples at its own step; a `PeriodicUniformAxis` closes the padded period `P`.
 _padded_axis(::Type{FT}, ax::AbstractRange, n::Int, P) where {FT} = range(FT(first(ax)); step = FT(step(ax)), length = n)
@@ -172,30 +172,40 @@ _padded_axis(::Type{FT}, ax::FlowGeometries.Axes.PeriodicUniformAxis, n::Int, P)
 _given_period(::FlowGeometries.Axes.PeriodicUniformAxis, _) = nothing
 _given_period(::AbstractVector, P) = P
 
-# Every other Cartesian grid is transformed as a sum over its points, to which a zero adds nothing: its
-# points become a node grid wrapping at `pad` times each domain length, and the field is scaled by
-# `1/pad^D`, the share of the padded measure the points carry. On a uniform grid this equals appending
-# zero samples.
-_padded(g::FlowGeometries.Grids.AbstractGrid{<:FlowGeometries.Geometry.AbstractCartesianGeometry},
-    field::AbstractArray, pad::Float64) = _padded_points(g, field, pad)
-
-function _padded_points(g, field::AbstractArray, pad::Float64)
+function _padded_points(g, pad::Float64)
     FT = eltype(g)
     pts = FlowGeometries.Grids.materialize(g)
     D = Val(length(pts))
     N = length(first(pts))
     per = ntuple(d -> FT(pad) * FT(FlowGeometries.Grids.domain_length(g, d)), D)
-    gp = FlowGeometries.Grids.UnstructuredGrid(FlowGeometries.Grids.grid_geometry(g), pts,
+    return FlowGeometries.Grids.UnstructuredGrid(FlowGeometries.Grids.grid_geometry(g), pts,
         vec(FlowGeometries.Grids.measure_array(g)), _submask(FlowGeometries.Grids.mask(g), 1:N);
         topology = ntuple(_ -> FlowGeometries.Grids.Periodic(), D), period = per)
-    out = reshape(field, N, Grids.field_batch_shape(g, field)...)
-    out .*= inv(FT(pad))^length(pts)
-    return (gp, out, pad)
 end
 
+# `field` on the padded grid `gp` of `g`: embedded in a block of zeros on a lengthened lattice, and on a node
+# grid scaled in place by the share of the padded measure its points carry. On a uniform grid the two give
+# one spectrum.
+function _padded_field(g, gp::FlowGeometries.Grids.AbstractStructuredGrid, field::AbstractArray, ::Float64)
+    batch = Grids.field_batch_shape(g, field)
+    out = fill!(similar(field, eltype(field), size(gp)..., batch...), zero(eltype(field)))
+    _grid_block(out, size(g), batch) .= reshape(field, size(g)..., batch...)
+    return out
+end
+function _padded_field(g, gp::FlowGeometries.Grids.AbstractUnstructuredGrid, field::AbstractArray, pad::Float64)
+    out = reshape(field, size(gp)..., Grids.field_batch_shape(g, field)...)
+    out .*= _point_share(g, pad)
+    return out
+end
+
+# The block of a padded `(spatial…, batch…)` array that holds a grid of size `ns`.
+_grid_block(A::AbstractArray, ns::Tuple, batch::Tuple) = view(A, map(n -> 1:n, ns)..., map(_ -> Colon(), batch)...)
+
+# `1/pad^D`, the share of the padded measure the points of `g` carry.
+_point_share(g, pad::Float64) = inv(eltype(g)(pad))^FlowGeometries.Grids.ncoordinates(g)
+
 # A sphere's harmonic degrees are integers fixed by its closed surface, so it has no domain to lengthen.
-_padded(g::FlowGeometries.Grids.AbstractGrid{<:Grids.SphericalHarmonicGeometry}, field::AbstractArray,
-    pad::Float64) = throw(ArgumentError(
+_padded_grid(g::FlowGeometries.Grids.AbstractGrid{<:Grids.SphericalHarmonicGeometry}, pad::Float64) = throw(ArgumentError(
     "zero padding lengthens a Cartesian domain to refine its wavenumber spacing; the degrees of a " *
     "spherical harmonic expansion are integers, so a spherical grid has no spacing to refine."))
 
@@ -420,8 +430,10 @@ default) or [`Exclude`](@ref).
 [`preprocess_field`](@ref)); omitting it transforms the field as given, copying nothing. A taper is
 scaled to unit mean square, so Parseval holds on the returned coefficients with no correction applied
 afterwards. `pad > 1` lengthens the grid's axes and scales `ms` by the same factor, so the wavenumber
-spacing narrows. On a host execution backend the call runs through a [`PreprocessedPlan`](@ref), so a slice's
+spacing narrows. The call runs through a [`PreprocessedPlan`](@ref) on every execution backend, so a slice's
 non-finite values are invalid points, weighed out of its fit, its window's normalization and its quadrature.
+
+`calculate_spectrum(transform, execution, grid, field, ms; kwargs...)` is the same call.
 
 # Returns
 `(coeffs, ks_phys)` — the coefficients and the physical wavenumber coordinates per spectral axis.
@@ -440,14 +452,16 @@ function calculate_spectrum(grid::FlowGeometries.Grids.AbstractGrid, field::Abst
         execution::ComputationalBackends.AbstractExecutionBackend = ComputationalBackends.AutoBackend(),
         preprocess::Union{Nothing, Preprocess} = nothing, kwargs...)
     e = _resolve_execution(execution)
-    _one_shot_plan(e, preprocess) &&
-        return _preprocessed_once(grid, field, ms, transform, e, preprocess, kwargs)
-    # Zero padding returns a lengthened grid, and the mode counts scale with it.
-    gp, fp, scale = preprocess_field(grid, field, preprocess; _quadrature_keywords(values(kwargs))...)
-    msp = scale == 1 ? ms : map(m -> max(1, round(Int, scale * m)), ms)
-    t = _resolve_transform(transform, gp, msp, e)
-    return calculate_spectrum(t, e, gp, fp, msp; _analysis_kwargs(t, kwargs)...)
+    _plan_identity(preprocess) || return _preprocessed_once(grid, field, ms, transform, e, preprocess, kwargs)
+    t = _resolve_transform(transform, grid, ms, e)
+    return _calculate_spectrum(t, e, grid, field, ms; _analysis_kwargs(t, kwargs)...)
 end
+
+# The positional form `plan_spectrum` takes.
+calculate_spectrum(transform::SpectralBackends.AbstractSpectralBackend,
+    execution::ComputationalBackends.AbstractExecutionBackend, grid::FlowGeometries.Grids.AbstractGrid,
+    field::Union{AbstractArray, Tuple}, ms::Tuple; kwargs...) =
+    calculate_spectrum(grid, field, ms; transform, execution, kwargs...)
 
 # The keywords a transform receives. Every transform computes the quadrature; NUFSHT alone also fits, so it
 # alone takes `analysis`.
@@ -477,22 +491,22 @@ function calculate_spectrum(grid::FlowGeometries.Grids.AbstractGrid, fields::Tup
     check_same_shape(fields)
     e = _resolve_execution(execution)
     t = _resolve_transform(transform, grid, ms, e)
-    return calculate_spectrum(t, e, grid, fields, ms; _analysis_kwargs(t, kwargs)...)
+    return _calculate_spectrum(t, e, grid, fields, ms; _analysis_kwargs(t, kwargs)...)
 end
 
-calculate_spectrum(t::SpectralBackends.AbstractSpectralBackend, e::ComputationalBackends.AbstractExecutionBackend,
+_calculate_spectrum(t::SpectralBackends.AbstractSpectralBackend, e::ComputationalBackends.AbstractExecutionBackend,
     g::FlowGeometries.Grids.AbstractGrid, fields::Tuple, ms::Tuple; kwargs...) =
-    calculate_spectrum(t, e, g, stack_fields(fields), ms; kwargs...)
+    _calculate_spectrum(t, e, g, stack_fields(fields), ms; kwargs...)
 
 # =============================================================================
-# Canonical two-axis dispatch: calculate_spectrum(transform, execution, grid, field, ms; …). The NUFFT
-# libraries are FlowTransformBindings' `FINUFFTBackend()` and `NonuniformFFTsBackend()`.
+# Two-axis dispatch on resolved backends: `_calculate_spectrum(transform, execution, grid, field, ms; …)`. The
+# NUFFT libraries are FlowTransformBindings' `FINUFFTBackend()` and `NonuniformFFTsBackend()`.
 # =============================================================================
 
 # ---- Level 1: distribution wrappers unwrap to the Distributed / MPI extension hooks ----
-calculate_spectrum(t::SpectralBackends.AbstractSpectralBackend, e::ComputationalBackends.AbstractDistributedBackend, g::FlowGeometries.Grids.AbstractGrid, field::AbstractArray, ms::Tuple; kwargs...) =
+_calculate_spectrum(t::SpectralBackends.AbstractSpectralBackend, e::ComputationalBackends.AbstractDistributedBackend, g::FlowGeometries.Grids.AbstractGrid, field::AbstractArray, ms::Tuple; kwargs...) =
     _calculate_spectrum_distributed(t, e, g, field, ms; _whole_grid_inactive(t, g, kwargs)...)
-calculate_spectrum(t::SpectralBackends.AbstractSpectralBackend, e::ComputationalBackends.AbstractMPIBackend, g::FlowGeometries.Grids.AbstractGrid, field::AbstractArray, ms::Tuple; kwargs...) =
+_calculate_spectrum(t::SpectralBackends.AbstractSpectralBackend, e::ComputationalBackends.AbstractMPIBackend, g::FlowGeometries.Grids.AbstractGrid, field::AbstractArray, ms::Tuple; kwargs...) =
     _calculate_spectrum_mpi(t, e, g, field, ms; _whole_grid_inactive(t, g, kwargs)...)
 
 # A point partition transforms each share as a grid of its own, so an `Exclude` quadrature is settled on
@@ -508,7 +522,7 @@ function _whole_grid_inactive(t, g::FlowGeometries.Grids.AbstractGrid{<:Grids.Sp
 end
 
 # ---- Level 2: DirectSum on a local CPU backend (core Serial; OhMyThreads ext Threaded) ----
-function calculate_spectrum(::SpectralBackends.AbstractDirectSumSpectralBackend,
+function _calculate_spectrum(::SpectralBackends.AbstractDirectSumSpectralBackend,
         exec::Union{ComputationalBackends.AbstractSerialBackend, ComputationalBackends.AbstractThreadedBackend},
         g::FlowGeometries.Grids.AbstractGrid{<:FlowGeometries.Geometry.AbstractCartesianGeometry},
         field::AbstractArray, ms::NTuple{D, Int}; iflag::Int = 1, box = nothing, kwargs...) where {D}
@@ -520,7 +534,7 @@ function calculate_spectrum(::SpectralBackends.AbstractDirectSumSpectralBackend,
     return coeffs, ks
 end
 
-function calculate_spectrum(::SpectralBackends.AbstractDirectSumSpectralBackend,
+function _calculate_spectrum(::SpectralBackends.AbstractDirectSumSpectralBackend,
         exec::Union{ComputationalBackends.AbstractSerialBackend, ComputationalBackends.AbstractThreadedBackend},
         g::FlowGeometries.Grids.AbstractGrid{<:Grids.SphericalHarmonicGeometry},
         field::AbstractArray, ms::NTuple{2, Int}; kwargs...)
@@ -533,15 +547,15 @@ function calculate_spectrum(::SpectralBackends.AbstractDirectSumSpectralBackend,
 end
 
 # ---- Level 2: DirectSum on GPU (KernelAbstractions ext; portable on any KA device) ----
-calculate_spectrum(::SpectralBackends.AbstractDirectSumSpectralBackend, exec::ComputationalBackends.AbstractGPUBackend, g::FlowGeometries.Grids.AbstractGrid{<:FlowGeometries.Geometry.AbstractCartesianGeometry}, field::AbstractArray, ms::NTuple{D, Int}; iflag::Int = 1, box = nothing, kwargs...) where {D} =
+_calculate_spectrum(::SpectralBackends.AbstractDirectSumSpectralBackend, exec::ComputationalBackends.AbstractGPUBackend, g::FlowGeometries.Grids.AbstractGrid{<:FlowGeometries.Geometry.AbstractCartesianGeometry}, field::AbstractArray, ms::NTuple{D, Int}; iflag::Int = 1, box = nothing, kwargs...) where {D} =
     _gpu_directsum_cartesian(exec, g, field, ms, iflag, box)
-calculate_spectrum(::SpectralBackends.AbstractDirectSumSpectralBackend, exec::ComputationalBackends.AbstractGPUBackend, g::FlowGeometries.Grids.AbstractGrid{<:Grids.SphericalHarmonicGeometry}, field::AbstractArray, ms::NTuple{2, Int}; kwargs...) =
+_calculate_spectrum(::SpectralBackends.AbstractDirectSumSpectralBackend, exec::ComputationalBackends.AbstractGPUBackend, g::FlowGeometries.Grids.AbstractGrid{<:Grids.SphericalHarmonicGeometry}, field::AbstractArray, ms::NTuple{2, Int}; kwargs...) =
     _gpu_directsum_spherical(exec, g, field, ms[1] - 1; kwargs...)
 
 # ---- Level 2: FFT through AbstractFFTs (the AbstractFFTs extension), on host or device arrays.
 # Structured Cartesian. A grid uniform in every direction takes the pure FFT; one uniform in some
 # directions and stretched in others takes the hybrid composite below. ----
-function calculate_spectrum(::SpectralBackends.AbstractFFTSpectralBackend,
+function _calculate_spectrum(::SpectralBackends.AbstractFFTSpectralBackend,
         exec::Union{_HostExec, ComputationalBackends.AbstractGPUBackend},
         g::FlowGeometries.Grids.AbstractStructuredGrid{<:FlowGeometries.Geometry.AbstractCartesianGeometry},
         field::AbstractArray, ms::Tuple;
@@ -552,10 +566,10 @@ function calculate_spectrum(::SpectralBackends.AbstractFFTSpectralBackend,
     return _calculate_spectrum_hybrid(_resolve_nufft_provider(nufft), exec, g, field,
         NTuple{ndims(g), Int}(Tuple(ms)); kwargs...)
 end
-function calculate_spectrum(t::SpectralBackends.AbstractFFTSpectralBackend, exec::Union{ComputationalBackends.AbstractSerialBackend, ComputationalBackends.AbstractThreadedBackend}, g::FlowGeometries.Grids.AbstractStructuredGrid{<:FlowGeometries.Geometry.AbstractCartesianGeometry}, fields::Tuple, ms::Tuple;
+function _calculate_spectrum(t::SpectralBackends.AbstractFFTSpectralBackend, exec::Union{ComputationalBackends.AbstractSerialBackend, ComputationalBackends.AbstractThreadedBackend}, g::FlowGeometries.Grids.AbstractStructuredGrid{<:FlowGeometries.Geometry.AbstractCartesianGeometry}, fields::Tuple, ms::Tuple;
         kwargs...)
     isempty(last(_axis_split(g))) && _fieldwise(fields) && return _calculate_spectrum_fft(exec, g, fields, ms; kwargs...)
-    return calculate_spectrum(t, exec, g, stack_fields(fields), ms; kwargs...)
+    return _calculate_spectrum(t, exec, g, stack_fields(fields), ms; kwargs...)
 end
 
 # Fields an FFT plan built on the first one executes on unchanged: `Array`s of one floating-point type.
@@ -569,19 +583,19 @@ _fieldwise(fields::Tuple) = all(f -> f isa Array{eltype(first(fields))}, fields)
 
 # ---- Level 2: NUFFT (`NUFFT.jl`, through FlowTransformBindings). A structured (nonuniform-gridded) grid
 # takes the separable per-axis 1-D NUFFT; a point set the D-dimensional one. ----
-calculate_spectrum(t::SpectralBackends.AbstractNUFFTSpectralBackend, exec::Union{ComputationalBackends.AbstractSerialBackend, ComputationalBackends.AbstractThreadedBackend}, g::Union{FlowGeometries.Grids.AbstractStructuredGrid{<:FlowGeometries.Geometry.AbstractCartesianGeometry}, Grids.PointwiseCartesian}, field::AbstractArray, ms::Tuple; kwargs...) =
+_calculate_spectrum(t::SpectralBackends.AbstractNUFFTSpectralBackend, exec::Union{ComputationalBackends.AbstractSerialBackend, ComputationalBackends.AbstractThreadedBackend}, g::Union{FlowGeometries.Grids.AbstractStructuredGrid{<:FlowGeometries.Geometry.AbstractCartesianGeometry}, Grids.PointwiseCartesian}, field::AbstractArray, ms::Tuple; kwargs...) =
     _calculate_spectrum_nufft(t, exec, g, field, ms; kwargs...)
-calculate_spectrum(t::SpectralBackends.AbstractNUFFTSpectralBackend, exec::ComputationalBackends.AbstractGPUBackend, g::Union{FlowGeometries.Grids.AbstractStructuredGrid{<:FlowGeometries.Geometry.AbstractCartesianGeometry}, Grids.PointwiseCartesian}, field::AbstractArray, ms::Tuple; kwargs...) =
+_calculate_spectrum(t::SpectralBackends.AbstractNUFFTSpectralBackend, exec::ComputationalBackends.AbstractGPUBackend, g::Union{FlowGeometries.Grids.AbstractStructuredGrid{<:FlowGeometries.Geometry.AbstractCartesianGeometry}, Grids.PointwiseCartesian}, field::AbstractArray, ms::Tuple; kwargs...) =
     _calculate_spectrum_gpu_nufft(t, exec, g, field, ms; kwargs...)
 
 # ---- Level 2: SHT / NUFSHT (execution axis handled inside the extension) ----
-calculate_spectrum(::SpectralBackends.AbstractFSHTSpectralBackend, exec::Union{ComputationalBackends.AbstractSerialBackend, ComputationalBackends.AbstractThreadedBackend}, g::FlowGeometries.Grids.AbstractStructuredGrid{<:FlowGeometries.Geometry.AbstractSphericalGeometry}, field::AbstractArray, ms::Tuple; kwargs...) =
+_calculate_spectrum(::SpectralBackends.AbstractFSHTSpectralBackend, exec::Union{ComputationalBackends.AbstractSerialBackend, ComputationalBackends.AbstractThreadedBackend}, g::FlowGeometries.Grids.AbstractStructuredGrid{<:FlowGeometries.Geometry.AbstractSphericalGeometry}, field::AbstractArray, ms::Tuple; kwargs...) =
     _calculate_spectrum_sht(exec, g, field, ms; kwargs...)
 # GPU SHT: a fast device-generic transform (φ-DFT + θ-Legendre contraction) in the KernelAbstractions
 # ext — no FastTransforms, runs on any KA device. Structured grid only.
-calculate_spectrum(::SpectralBackends.AbstractFSHTSpectralBackend, exec::ComputationalBackends.AbstractGPUBackend, g::FlowGeometries.Grids.AbstractStructuredGrid{<:FlowGeometries.Geometry.AbstractSphericalGeometry}, field::AbstractArray, ms::Tuple; kwargs...) =
+_calculate_spectrum(::SpectralBackends.AbstractFSHTSpectralBackend, exec::ComputationalBackends.AbstractGPUBackend, g::FlowGeometries.Grids.AbstractStructuredGrid{<:FlowGeometries.Geometry.AbstractSphericalGeometry}, field::AbstractArray, ms::Tuple; kwargs...) =
     _calculate_spectrum_gpu_sht(exec, g, field, ms; kwargs...)
-calculate_spectrum(::SpectralBackends.AbstractNUFSHTSpectralBackend, exec::ComputationalBackends.AbstractLocalBackend, g::FlowGeometries.Grids.AbstractGrid{<:Grids.SphericalHarmonicGeometry}, field::AbstractArray, ms::Tuple; kwargs...) =
+_calculate_spectrum(::SpectralBackends.AbstractNUFSHTSpectralBackend, exec::ComputationalBackends.AbstractLocalBackend, g::FlowGeometries.Grids.AbstractGrid{<:Grids.SphericalHarmonicGeometry}, field::AbstractArray, ms::Tuple; kwargs...) =
     _calculate_spectrum_nufsht(exec, g, field, ms; kwargs...)
 
 # =============================================================================
@@ -905,7 +919,7 @@ function quadrature_weighted_into!(out::AbstractMatrix, field::AbstractArray, α
 end
 
 # ---- Least-specific catch-all: clear error for any unsupported (transform, execution, grid) ----
-function calculate_spectrum(t::SpectralBackends.AbstractSpectralBackend, e::ComputationalBackends.AbstractExecutionBackend,
+function _calculate_spectrum(t::SpectralBackends.AbstractSpectralBackend, e::ComputationalBackends.AbstractExecutionBackend,
         g::FlowGeometries.Grids.AbstractGrid, field::AbstractArray, ms::Tuple; kwargs...)
     throw(ArgumentError(
         "$(nameof(typeof(t))) cannot act on a $(nameof(typeof(g))) over $(nameof(typeof(g.geometry))) with " *
@@ -1132,15 +1146,18 @@ end
 
 In-place [`calculate_spectrum`](@ref): write the coefficients into the preallocated `coeffs`, shaped as
 `calculate_spectrum` returns them, and return `ks_phys`. `transform` resolves as `calculate_spectrum`
-resolves it. The direct sum on `SerialBackend`/`ThreadedBackend` writes into `coeffs` directly; every
+resolves it, and `preprocess` runs through a plan as there. The direct sum on `SerialBackend`/`ThreadedBackend` writes into `coeffs` directly; every
 other transform runs through a plan built for this call and released after it, an FFT planned without
 measurement as `calculate_spectrum` plans it. A repeated caller holds one, built with
 [`plan_spectrum`](@ref) and run with `calculate_spectrum!(coeffs, plan, field)`.
 """
 function calculate_spectrum!(coeffs::AbstractArray{<:Number}, grid::FlowGeometries.Grids.AbstractGrid, field::AbstractArray, ms::Tuple;
         transform::SpectralBackends.AbstractSpectralBackend = SpectralBackends.AutoSpectralBackend(),
-        execution::ComputationalBackends.AbstractExecutionBackend = ComputationalBackends.AutoBackend(), kwargs...)
+        execution::ComputationalBackends.AbstractExecutionBackend = ComputationalBackends.AutoBackend(),
+        preprocess::Union{Nothing, Preprocess} = nothing, kwargs...)
     e = _resolve_execution(execution)
+    _plan_identity(preprocess) ||
+        return _preprocessed_once!(coeffs, grid, field, ms, transform, e, preprocess, kwargs)
     t = _resolve_transform(transform, grid, ms, e)
     return _calculate_spectrum!(coeffs, t, e, grid, field, ms; _analysis_kwargs(t, kwargs)...)
 end
@@ -1179,6 +1196,7 @@ end
 """
     plan_spectrum(grid, ::Type{T}, ms; transform=AutoSpectralBackend(), execution=AutoBackend(), batch=(),
                   preprocess=nothing, kwargs...)
+    plan_spectrum(transform, execution, grid, ::Type{T}, ms; batch=(), preprocess=nothing, kwargs...)
 
 Reusable [`AbstractSpectralPlan`](@ref) for the fixed geometry of `grid` at resolution `ms`,
 transforming a field with trailing batch shape `batch` of element type `T` in one batched,
@@ -1186,16 +1204,22 @@ allocation-free execution. Reuse via `calculate_spectrum!(coeffs, plan, field)`.
 
 A `preprocess::Preprocess` is held by the plan ([`PreprocessedPlan`](@ref)): each call detrends, tapers and pads every
 batch slice under that slice's valid points, `calculate_spectrum!(coeffs, plan, field, valid)` or the finite values
-of `field`, on a host execution backend.
+of `field`, on every execution backend.
 """
-function Plans.plan_spectrum(grid::FlowGeometries.Grids.AbstractGrid, ::Type{T}, ms::Tuple;
+Plans.plan_spectrum(grid::FlowGeometries.Grids.AbstractGrid, ::Type{T}, ms::Tuple;
         transform::SpectralBackends.AbstractSpectralBackend = SpectralBackends.AutoSpectralBackend(),
         execution::ComputationalBackends.AbstractExecutionBackend = ComputationalBackends.AutoBackend(),
-        batch::Tuple = (), preprocess::Union{Nothing, Preprocess} = nothing, kwargs...) where {T}
+        kwargs...) where {T} = Plans.plan_spectrum(transform, execution, grid, T, ms; kwargs...)
+
+function Plans.plan_spectrum(transform::SpectralBackends.AbstractSpectralBackend,
+        execution::ComputationalBackends.AbstractExecutionBackend, grid::FlowGeometries.Grids.AbstractGrid,
+        ::Type{T}, ms::Tuple; batch::Tuple = (), preprocess::Union{Nothing, Preprocess} = nothing,
+        kwargs...) where {T}
     e = _resolve_execution(execution)
-    _plan_identity(preprocess) || return _preprocessed_plan(grid, T, ms, transform, e, batch, preprocess, kwargs)
+    _plan_identity(preprocess) ||
+        return _preprocessed_plan(_for_reuse, grid, T, ms, transform, e, batch, preprocess, kwargs)
     t = _resolve_transform(transform, grid, ms, e)
-    return Plans.plan_spectrum(t, e, grid, T, ms; batch = batch, _analysis_kwargs(t, kwargs)...)
+    return _plan_spectrum(t, e, grid, T, ms; batch = batch, _analysis_kwargs(t, kwargs)...)
 end
 
 _plan_identity(::Nothing) = true
@@ -1283,7 +1307,7 @@ Plans.coefficient_size(p::DirectSumSphericalPlan) = (p.lmax + 1, 2 * p.lmax + 1,
 Plans.coefficient_type(::DirectSumSphericalPlan{FT, CT}) where {FT, CT} = CT
 Plans.wavenumbers(p::DirectSumSphericalPlan) = p.ks
 
-function Plans.plan_spectrum(::SpectralBackends.AbstractDirectSumSpectralBackend,
+function _plan_spectrum(::SpectralBackends.AbstractDirectSumSpectralBackend,
         exec::Union{ComputationalBackends.AbstractSerialBackend, ComputationalBackends.AbstractThreadedBackend},
         g::FlowGeometries.Grids.AbstractGrid{<:Grids.SphericalHarmonicGeometry},
         ::Type{T}, ms::Tuple; batch::Tuple = (), sampling = nothing, weights = nothing,
@@ -1343,7 +1367,7 @@ Plans.coefficient_size(p::DirectSumCartesianPlan) = (p.setup.pms..., p.batch...)
 Plans.coefficient_type(::DirectSumCartesianPlan{FT}) where {FT} = Complex{FT}
 Plans.wavenumbers(p::DirectSumCartesianPlan) = p.ks
 
-function Plans.plan_spectrum(::SpectralBackends.AbstractDirectSumSpectralBackend,
+function _plan_spectrum(::SpectralBackends.AbstractDirectSumSpectralBackend,
         exec::Union{ComputationalBackends.AbstractSerialBackend, ComputationalBackends.AbstractThreadedBackend},
         g::FlowGeometries.Grids.AbstractGrid{<:FlowGeometries.Geometry.AbstractCartesianGeometry},
         ::Type{T}, ms::NTuple{D, Int}; batch::Tuple = (), iflag::Int = 1, box = nothing,
@@ -1378,7 +1402,7 @@ function calculate_spectrum!(coeffs::AbstractArray{Complex{T}}, plan::DirectSumC
 end
 
 # Least-specific catch-all: a clear error for any (transform, execution, grid) with no spectrum plan.
-function Plans.plan_spectrum(t::SpectralBackends.AbstractSpectralBackend,
+function _plan_spectrum(t::SpectralBackends.AbstractSpectralBackend,
         e::ComputationalBackends.AbstractExecutionBackend, grid::FlowGeometries.Grids.AbstractGrid,
         ::Type{T}, ms::Tuple; kwargs...) where {T}
     throw(ArgumentError(
@@ -1488,10 +1512,10 @@ _plan_synthesis_mpi(args...; kwargs...) = _calculate_spectrum_mpi()
 
 # Plans and synthesis divided among Distributed workers or MPI ranks, each holding the local plan of its
 # share (see `_point_partition`).
-Plans.plan_spectrum(t::SpectralBackends.AbstractSpectralBackend, e::ComputationalBackends.AbstractDistributedBackend,
+_plan_spectrum(t::SpectralBackends.AbstractSpectralBackend, e::ComputationalBackends.AbstractDistributedBackend,
     g::FlowGeometries.Grids.AbstractGrid, ::Type{T}, ms::Tuple; kwargs...) where {T} =
     _plan_spectrum_distributed(t, e, g, T, ms; _whole_grid_inactive(t, g, kwargs)...)
-Plans.plan_spectrum(t::SpectralBackends.AbstractSpectralBackend, e::ComputationalBackends.AbstractMPIBackend,
+_plan_spectrum(t::SpectralBackends.AbstractSpectralBackend, e::ComputationalBackends.AbstractMPIBackend,
     g::FlowGeometries.Grids.AbstractGrid, ::Type{T}, ms::Tuple; kwargs...) where {T} =
     _plan_spectrum_mpi(t, e, g, T, ms; _whole_grid_inactive(t, g, kwargs)...)
 Plans.plan_synthesis(t::SpectralBackends.AbstractSpectralBackend, e::ComputationalBackends.AbstractDistributedBackend,

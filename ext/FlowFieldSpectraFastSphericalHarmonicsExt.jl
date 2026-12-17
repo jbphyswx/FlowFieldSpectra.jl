@@ -94,7 +94,7 @@ function _sht_shape(g, ms::Tuple)
     return Nθ, Nφ
 end
 
-function FFS.plan_spectrum(::SpectralBackends.AbstractFSHTSpectralBackend, exec::FFS._HostExec,
+function FFS._plan_spectrum(::SpectralBackends.AbstractFSHTSpectralBackend, exec::FFS._HostExec,
         g::FlowGeometries.Grids.AbstractStructuredGrid{<:FlowGeometries.Geometry.AbstractSphericalGeometry},
         ::Type{T}, ms::Tuple; batch::Tuple = (), sampling = nothing, weights = nothing,
         inactive::FFS.AbstractInactiveCells = FFS.ZeroFill(), kwargs...) where {T}

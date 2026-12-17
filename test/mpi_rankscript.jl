@@ -58,6 +58,10 @@ function mpiplan(g, x, m, t; kw...)
 end
 synth(g, c, m, t, exec; kw...) = FFS.synthesize(g, c, m; transform = t, execution = exec, kw...)
 DS, NU, FF = SB.DirectSumSpectralBackend(), FTB.FINUFFTBackend(), SB.FFTSpectralBackend()
+# Preprocessing prepared on every rank before the shares: a node set's invalid points and a uniform grid's padding.
+lin = FFS.Preprocess(; detrend = FFS.LinearDetrend(), window = FFS.Tukey(0.5))
+padded = FFS.Preprocess(; detrend = FFS.LinearDetrend(), window = FFS.Hann(), pad = 2.0)
+fn = copy(f); fn[[5, 40], 1] .= NaN; fn[17, 2] = NaN
 cds = serial(scw, f, ms, DS)
 cnu = serial(scw, f, ms, NU; eps = 1e-12)
 cff = serial(ug, ub, ms, FF)
@@ -73,6 +77,10 @@ checks = [
     ("plan FINUFFT", isapprox(mpiplan(scw, f, ms, NU; eps = 1e-12), cnu; rtol = 1e-9, atol = 1e-10)),
     ("plan FFT batch", isapprox(mpiplan(ug, ub, ms, FF), cff; atol = 1e-12)),
     ("plan masked sphere", isapprox(mpiplan(sphm, fs, (8, 15), DS), serial(sphm, fs, (8, 15), DS); atol = 1e-10)),
+    ("plan preprocessed", isapprox(mpiplan(scw, fn, ms, DS; preprocess = lin), serial(scw, fn, ms, DS; preprocess = lin);
+                                   rtol = 1e-10, atol = 1e-12)),
+    ("preprocessed FFT batch", isapprox(mpi(ug, ub, ms, FF; preprocess = padded), serial(ug, ub, ms, FF; preprocess = padded);
+                                        atol = 1e-12)),
     ("synthesis direct sum", isapprox(synth(scw, cds, ms, DS, CB.MPIBackend()),
                                       synth(scw, cds, ms, DS, CB.SerialBackend()); atol = 1e-12)),
     ("synthesis FINUFFT", isapprox(synth(scw, cnu, ms, NU, CB.MPIBackend(); eps = 1e-12),

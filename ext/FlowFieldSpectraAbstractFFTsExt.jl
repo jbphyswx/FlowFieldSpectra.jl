@@ -140,7 +140,7 @@ function _fft_setup(g::FlowGeometries.Grids.AbstractStructuredGrid, field::Abstr
     return ns, FFS.Grids.field_batch_shape(g, field)
 end
 
-function FFS.plan_spectrum(::SpectralBackends.AbstractFFTSpectralBackend, exec::_FFTExec,
+function FFS._plan_spectrum(::SpectralBackends.AbstractFFTSpectralBackend, exec::_FFTExec,
         g::FlowGeometries.Grids.AbstractStructuredGrid{<:FlowGeometries.Geometry.AbstractCartesianGeometry},
         ::Type{T}, ms::NTuple{D, Int}; batch::Tuple = (), iflag::Int = 1,
         nufft::SpectralBackends.AbstractSpectralBackend = SpectralBackends.AutoSpectralBackend(),

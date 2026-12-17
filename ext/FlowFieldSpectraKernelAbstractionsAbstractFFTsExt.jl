@@ -68,7 +68,7 @@ function _device_mask(dev, m::AbstractArray{Bool})
     return d
 end
 
-function FFS.plan_spectrum(::SpectralBackends.AbstractFSHTSpectralBackend,
+function FFS._plan_spectrum(::SpectralBackends.AbstractFSHTSpectralBackend,
         exec::ComputationalBackends.AbstractGPUBackend,
         g::FlowGeometries.Grids.AbstractStructuredGrid{<:FlowGeometries.Geometry.AbstractSphericalGeometry},
         ::Type{T}, ms::Tuple; batch::Tuple = (), sampling = nothing, weights = nothing,

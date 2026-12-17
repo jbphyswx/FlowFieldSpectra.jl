@@ -140,4 +140,23 @@ Test.@testset "Distributed plans and synthesis" begin
     Test.@test isapprox(FFS.synthesize(sph, csr, (8, 15); transform = SB.DirectSumSpectralBackend(), execution = dist),
         FFS.synthesize(sph, csr, (8, 15); transform = SB.DirectSumSpectralBackend(), execution = CB.SerialBackend());
         atol = 1e-12)
+
+    # Preprocessing on a divided plan prepares each slice on the calling process: a node set's invalid points, which the
+    # shares divide, and a uniform grid's padding, whose batch columns they divide, give the serial coefficients.
+    lin = FFS.Preprocess(; detrend = FFS.LinearDetrend(), window = FFS.Tukey(0.5))
+    fn = copy(f)
+    fn[[5, 40], 1] .= NaN
+    fn[17, 2] = NaN
+    ds = SB.DirectSumSpectralBackend()
+    cpre, _ = FFS.calculate_spectrum(scw, fn, ms; transform = ds, execution = CB.SerialBackend(), preprocess = lin)
+    pp = FFS.plan_spectrum(ds, dist, scw, Float64, ms; batch = (2,), preprocess = lin)
+    bpp = FFS.allocate_coefficients(pp)
+    FFS.calculate_spectrum!(bpp, pp, fn)
+    Test.@test isapprox(bpp, cpre; atol = 1e-12)
+    FFS.close!(pp)
+    padded = FFS.Preprocess(; detrend = FFS.LinearDetrend(), window = FFS.Hann(), pad = 2.0)
+    cpad, _ = FFS.calculate_spectrum(ug, ub, ms; transform = SB.FFTSpectralBackend(), execution = CB.SerialBackend(),
+        preprocess = padded)
+    Test.@test isapprox(FFS.calculate_spectrum(ug, ub, ms; transform = SB.FFTSpectralBackend(), execution = dist,
+        preprocess = padded)[1], cpad; atol = 1e-12)
 end

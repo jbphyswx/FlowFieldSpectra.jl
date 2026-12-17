@@ -13,7 +13,7 @@ const _FTBLibrary = Union{FTB.FINUFFTBackend, FTB.NonuniformFFTsBackend}
 
 _alloc(::_HostExec, ::Type{T}, dims::Integer...) where {T} = Array{T}(undef, dims...)
 _alloc(exec::ComputationalBackends.AbstractExecutionBackend, ::Type, ::Integer...) = throw(ArgumentError(
-    "a NUFFT plan runs on SerialBackend, ThreadedBackend or GPUBackend (with `using KernelAbstractions`); " *
+    "a plan holds its arrays on SerialBackend, ThreadedBackend or GPUBackend (with `using KernelAbstractions`); " *
     "got $(nameof(typeof(exec)))"))
 
 _to_exec(::_HostExec, a::AbstractArray) = a
@@ -529,7 +529,7 @@ function calculate_spectrum!(coeffs::AbstractArray{Complex{T}}, p::NUFFTPointPla
     return p.ks_phys
 end
 
-function Plans.plan_spectrum(t::_FTBLibrary,
+function _plan_spectrum(t::_FTBLibrary,
         exec::Union{_HostExec, ComputationalBackends.AbstractGPUBackend}, g::Grids.PointwiseCartesian,
         ::Type{T}, ms::NTuple{D, Int}; batch::Tuple = (), iflag::Int = 1, eps = nothing,
         batch_chunk::Union{Nothing, Integer} = nothing, box = nothing) where {T, D}
@@ -1016,7 +1016,7 @@ Plans.coefficient_type(::NUFFTSeparablePlan{T}) where {T} = Complex{T}
 Plans.wavenumbers(p::NUFFTSeparablePlan) = p.ks_phys
 Plans.close!(p::NUFFTSeparablePlan) = (foreach(_close!, p.axes); nothing)
 
-function Plans.plan_spectrum(t::_FTBLibrary,
+function _plan_spectrum(t::_FTBLibrary,
         exec::Union{_HostExec, ComputationalBackends.AbstractGPUBackend},
         g::FlowGeometries.Grids.AbstractStructuredGrid{<:FlowGeometries.Geometry.AbstractCartesianGeometry},
         ::Type{T}, ms::NTuple{D, Int}; batch::Tuple = (), iflag::Int = 1, eps = nothing,

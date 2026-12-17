@@ -24,9 +24,8 @@ abstract type AbstractSpectralPlan end
 
 Construct a reusable [`AbstractSpectralPlan`](@ref) for the `transform`×`execution` backend pair on
 `grid` at spectral resolution `ms`, transforming a field with trailing batch shape `batch` of element
-type `T` in one batched execution. The keyword form resolves `execution` and forwards to the canonical
-positional form implemented by the backend extensions. Requires the transform's extension to be
-loaded.
+type `T` in one batched execution. The keyword form forwards to the positional one. Requires the
+transform's extension to be loaded.
 
 Execute a plan with `calculate_spectrum!(coeffs, plan, fields)`.
 """
